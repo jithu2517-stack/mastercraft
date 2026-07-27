@@ -1,9 +1,20 @@
+"""LLM providers with timeout, retry support, and structured response objects."""
+
 from __future__ import annotations
 
 import asyncio
 import os
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass
+class LLMResponse:
+    text: str
+    tokens_input: int = 0
+    tokens_output: int = 0
+    model: str = ""
 
 
 class LLMProvider(ABC):
@@ -14,19 +25,31 @@ class LLMProvider(ABC):
         system: str = "",
         temperature: float = 0.3,
         max_tokens: int = 4096,
-    ) -> str: ...
+        model: str = "",
+        timeout: float = 180.0,
+    ) -> LLMResponse: ...
 
 
 class MockProvider(LLMProvider):
-    async def generate(self, prompt: str, system: str = "", temperature: float = 0.3, max_tokens: int = 4096) -> str:
+    async def generate(
+        self,
+        prompt: str,
+        system: str = "",
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+        model: str = "",
+        timeout: float = 180.0,
+    ) -> LLMResponse:
         await asyncio.sleep(0.02)
-        return (
-            f"[MOCK MASTER-LEVEL OUTPUT]\n\n"
-            f"This is a mock response demonstrating the 3-pass architecture.\n\n"
-            f"System prompt used: {system[:100]}...\n"
-            f"User prompt: {prompt[:200]}...\n\n"
-            f"In production, this would be a polished, expert-level response "
-            f"produced through draft → critique → polish passes."
+        return LLMResponse(
+            text=(
+                f"[MOCK OUTPUT]\n\nPrompt: {prompt[:150]}...\n"
+                f"System: {system[:100]}...\n\n"
+                f"In production, this would be a polished, expert-level response."
+            ),
+            tokens_input=max(1, (len(system) + len(prompt)) // 4),
+            tokens_output=max(1, 200 // 4),
+            model=model or "mock",
         )
 
 
@@ -45,20 +68,37 @@ class OpenAIProvider(LLMProvider):
             self._client = AsyncOpenAI(api_key=self.api_key)
         return self._client
 
-    async def generate(self, prompt: str, system: str = "", temperature: float = 0.3, max_tokens: int = 4096) -> str:
+    async def generate(
+        self,
+        prompt: str,
+        system: str = "",
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+        model: str = "",
+        timeout: float = 180.0,
+    ) -> LLMResponse:
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
         client = self._get_client()
-        response = await client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        response = await asyncio.wait_for(
+            client.chat.completions.create(
+                model=model or self.model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ),
+            timeout=timeout,
         )
-        return response.choices[0].message.content or ""
+        choice = response.choices[0]
+        return LLMResponse(
+            text=choice.message.content or "",
+            tokens_input=response.usage.prompt_tokens if response.usage else 0,
+            tokens_output=response.usage.completion_tokens if response.usage else 0,
+            model=model or self.model,
+        )
 
 
 class AnthropicProvider(LLMProvider):
@@ -76,18 +116,34 @@ class AnthropicProvider(LLMProvider):
             self._client = AsyncAnthropic(api_key=self.api_key)
         return self._client
 
-    async def generate(self, prompt: str, system: str = "", temperature: float = 0.3, max_tokens: int = 4096) -> str:
+    async def generate(
+        self,
+        prompt: str,
+        system: str = "",
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+        model: str = "",
+        timeout: float = 180.0,
+    ) -> LLMResponse:
         client = self._get_client()
         kwargs: dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
         }
         if system:
             kwargs["system"] = system
 
-        response = await client.messages.create(**kwargs)
-        return response.content[0].text if response.content else ""
+        response = await asyncio.wait_for(
+            client.messages.create(**kwargs),
+            timeout=timeout,
+        )
+        return LLMResponse(
+            text=response.content[0].text if response.content else "",
+            tokens_input=response.usage.input_tokens if response.usage else 0,
+            tokens_output=response.usage.output_tokens if response.usage else 0,
+            model=model or self.model,
+        )
 
 
 def get_provider(kind: str = "mock", model: str | None = None, api_key: str | None = None) -> LLMProvider:

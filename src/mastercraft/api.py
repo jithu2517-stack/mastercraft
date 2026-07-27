@@ -1,41 +1,53 @@
-"""OpenAI-compatible proxy server for MasterCraft.
+"""OpenAI-compatible proxy with cost guardrails and optional auth.
 
-Drop-in: point OPENAI_BASE_URL here and every request gets the 3-pass treatment.
+Drop-in: point OPENAI_BASE_URL here for augmented responses with cost caps.
 """
 
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from mastercraft.engine import CraftConfig, MasterCraftEngine
-from mastercraft.providers import get_provider
+from mastercraft.engine.orchestrator import CraftConfig, MasterCraftEngine
+from mastercraft.guardrails.cost import BudgetTracker
+from mastercraft.providers.base import get_provider
 
-app = FastAPI(
-    title="MasterCraft Proxy",
-    description="Elevate LLM output to master-craftsman level",
-    version="0.1.0",
-)
+app = FastAPI(title="MasterCraft Proxy", version="0.2.0")
 
-_engine_config: dict = {
-    "domain": "default",
-    "preset": "standard",
-    "provider": "mock",
-    "model": "",
-}
-_upstream_url: str = "https://api.openai.com"
-_upstream_key: str = ""
+_tracker = BudgetTracker()
+_engine_config: dict = {}
+_auth_token: str | None = None
+
+
+def _check_auth(request: Request) -> None:
+    if _auth_token is None:
+        return
+    auth = request.headers.get("Authorization", "")
+    expected = f"Bearer {_auth_token}"
+    if auth != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing auth token")
 
 
 def _build_engine():
-    prov = get_provider(_engine_config["provider"], _engine_config.get("model") or None)
-    config = CraftConfig.preset(_engine_config["preset"])
-    config.domain = _engine_config["domain"]
-    return MasterCraftEngine(prov.generate, config)
+    config = CraftConfig.preset(_engine_config.get("preset", "standard"))
+    config.domain = _engine_config.get("domain", "default")
+    if _engine_config.get("model"):
+        config.draft_model = _engine_config["model"]
+    if _engine_config.get("critique_model"):
+        config.critique_model = _engine_config["critique_model"]
+
+    draft_p = get_provider(_engine_config.get("provider", "mock"), config.draft_model)
+    crit_p = get_provider(
+        _engine_config.get("provider", "mock"),
+        config.critique_model or config.draft_model,
+    )
+    return MasterCraftEngine(draft_p.generate, crit_p.generate, config), config
 
 
 @app.post("/v1/chat/completions")
 @app.post("/chat/completions")
 async def chat_completions(request: Request):
+    _check_auth(request)
+
     body = await request.json()
     messages = body.get("messages", [])
     user_content = ""
@@ -44,8 +56,15 @@ async def chat_completions(request: Request):
             user_content = m.get("content", "")
             break
 
-    engine = _build_engine()
+    engine, config = _build_engine()
+
+    estimated = _tracker.estimate_cost(config.draft_model, len(user_content) // 4)
+    allowed, reason = _tracker.check_allow(estimated * len(config.passes))
+    if not allowed:
+        raise HTTPException(status_code=402, detail=reason)
+
     result = await engine.craft(user_content)
+    _tracker.record_cost(result.total_cost_usd, config.draft_model, result.total_tokens)
 
     return JSONResponse(content={
         "id": "mastercraft",
@@ -57,31 +76,55 @@ async def chat_completions(request: Request):
             "message": {"role": "assistant", "content": result.final_output},
             "finish_reason": "stop",
         }],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "usage": {
+            "prompt_tokens": sum(plog.tokens_input for plog in result.pass_logs),
+            "completion_tokens": sum(plog.tokens_output for plog in result.pass_logs),
+            "total_tokens": result.total_tokens,
+        },
+        "mastercraft_meta": {
+            "total_cost_usd": result.total_cost_usd,
+            "total_time_ms": result.total_time_ms,
+            "passes": [p.name for p in result.pass_logs],
+            "adaptive_stop": result.adaptive_stop_triggered,
+            "budget_remaining": _tracker.max_total_usd - _tracker.total_spent,
+        },
     })
 
 
 @app.post("/craft")
 async def craft_endpoint(request: Request):
+    _check_auth(request)
     body = await request.json()
     prompt = body.get("prompt", "")
-    domain = body.get("domain", _engine_config["domain"])
-    preset = body.get("preset", _engine_config["preset"])
 
-    prov = get_provider(_engine_config["provider"], _engine_config.get("model") or None)
-    config = CraftConfig.preset(preset)
-    config.domain = domain
-    engine = MasterCraftEngine(prov.generate, config)
+    engine, config = _build_engine()
+    config.domain = body.get("domain", config.domain)
 
     result = await engine.craft(prompt)
-
     return JSONResponse(content={
         "final_output": result.final_output,
-        "draft": result.draft,
-        "critique": result.critique,
-        "passes": [p["pass"] for p in result.pass_results],
+        "draft": result.draft if body.get("include_draft") else "",
+        "critique": result.critique if body.get("include_critique") else "",
+        "pass_logs": [
+            {"name": plog.name, "tokens": plog.tokens_input + plog.tokens_output,
+             "cost_usd": plog.cost_usd, "latency_ms": plog.latency_ms}
+            for plog in result.pass_logs
+        ],
+        "total_cost_usd": result.total_cost_usd,
         "total_time_ms": result.total_time_ms,
-        "domain": domain,
+        "adaptive_stop_triggered": result.adaptive_stop_triggered,
+    })
+
+
+@app.get("/budget")
+async def budget_status(request: Request):
+    _check_auth(request)
+    return JSONResponse(content={
+        "total_spent": _tracker.total_spent,
+        "max_total": _tracker.max_total_usd,
+        "max_per_request": _tracker.max_per_request_usd,
+        "remaining": _tracker.max_total_usd - _tracker.total_spent,
+        "requests": len(_tracker.cost_history),
     })
 
 
@@ -90,11 +133,21 @@ async def health():
     return {"status": "ok"}
 
 
-def run_server(port: int = 8080, provider: str = "mock", model: str = "", domain: str = "default", preset: str = "standard"):
+def run_server(
+    port: int = 8080, provider: str = "mock", model: str = "",
+    critique_model: str = "", domain: str = "default", preset: str = "standard",
+    max_cost: float = 10.0, auth_token: str | None = None,
+):
+    global _auth_token
+    _auth_token = auth_token
+
     _engine_config["provider"] = provider
     _engine_config["model"] = model
+    _engine_config["critique_model"] = critique_model
     _engine_config["domain"] = domain
     _engine_config["preset"] = preset
+
+    _tracker.max_total_usd = max_cost
 
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")

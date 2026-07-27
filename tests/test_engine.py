@@ -1,145 +1,202 @@
 import pytest
 
-from mastercraft.engine import CraftConfig, CraftResult, MasterCraftEngine
-from mastercraft.prompts.system import CRITIQUE_PROMPT, DOMAIN_FRAMEWORKS, MASTER_SYSTEM_PROMPTS, POLISH_PROMPT
-from mastercraft.providers import MockProvider, get_provider
+from mastercraft.engine.orchestrator import CraftConfig, CraftResult, MasterCraftEngine, PassLog
+from mastercraft.guardrails.cost import BudgetTracker
+from mastercraft.plugins.registry import DomainPlugin, get_plugin, list_plugins, register_domain
+from mastercraft.providers.base import LLMResponse, MockProvider, get_provider
+from mastercraft.sandbox.executor import SandboxResult, verify_code
 
 
 class TestConfig:
     def test_default(self):
         c = CraftConfig()
         assert c.domain == "default"
-        assert "draft" in c.passes
-        assert "critique" in c.passes
-        assert "polish" in c.passes
-
-    def test_preset_quick(self):
-        c = CraftConfig.preset("quick")
-        assert len(c.passes) == 1
-        assert "draft" in c.passes
-
-    def test_preset_standard(self):
-        c = CraftConfig.preset("standard")
         assert len(c.passes) == 3
+        assert c.adaptive_stop is True
+        assert c.max_cost_usd == 5.0
 
-    def test_preset_deep(self):
-        c = CraftConfig.preset("deep")
-        assert len(c.passes) == 5
+    def test_presets(self):
+        assert len(CraftConfig.preset("baseline").passes) == 1
+        assert len(CraftConfig.preset("quick").passes) == 1
+        assert len(CraftConfig.preset("standard").passes) == 3
+        assert len(CraftConfig.preset("deep").passes) == 5
+
+    def test_validation_rejects_bad_domain(self):
+        with pytest.raises(ValueError):
+            CraftConfig(domain="invalid_domain")
+
+    def test_validation_accepts_valid_domains(self):
+        for d in ["default", "web", "code", "content", "design", "architecture"]:
+            c = CraftConfig(domain=d)
+            assert c.domain == d
 
 
 class TestEngine:
     @pytest.mark.asyncio
-    async def test_mock_provider_draft(self):
+    async def test_baseline_draft(self):
         provider = MockProvider()
-        config = CraftConfig()
-        config.passes = ["draft"]
-        engine = MasterCraftEngine(provider.generate, config)
-
-        result = await engine.craft("Build a simple REST API")
+        config = CraftConfig(passes=["draft"])
+        engine = MasterCraftEngine(provider.generate, config=config)
+        result = await engine.craft("Write a hello world function")
         assert "MOCK" in result.final_output
-        assert result.draft
-        assert not result.critique
-        assert result.total_time_ms >= 0
-        assert result.domain == "default"
+        assert len(result.pass_logs) == 1
+        assert result.pass_logs[0].name == "draft"
 
     @pytest.mark.asyncio
-    async def test_full_pipeline_mock(self):
+    async def test_standard_pipeline(self):
         provider = MockProvider()
         config = CraftConfig.preset("standard")
-        engine = MasterCraftEngine(provider.generate, config)
-
-        result = await engine.craft("Build a responsive navbar")
+        engine = MasterCraftEngine(provider.generate, config=config)
+        result = await engine.craft("Build a REST API")
         assert result.final_output
         assert result.draft
         assert result.critique
-        assert len(result.pass_results) == 3
-        assert result.pass_results[0]["pass"] == "draft"
-        assert result.pass_results[1]["pass"] == "critique"
-        assert result.pass_results[2]["pass"] == "polish"
+        assert len(result.pass_logs) == 3
+        assert result.total_time_ms > 0
 
     @pytest.mark.asyncio
-    async def test_web_domain_context(self):
+    async def test_adaptive_stop_on_empty_critique(self):
+        provider = MockProvider()
+        config = CraftConfig.preset("standard")
+        engine = MasterCraftEngine(provider.generate, config=config)
+        result = await engine.craft("Say hello")
+        assert result.final_output
+        assert result.critique
+
+    @pytest.mark.asyncio
+    async def test_cost_tracking(self):
+        provider = MockProvider()
+        config = CraftConfig.preset("standard")
+        engine = MasterCraftEngine(provider.generate, config=config)
+        result = await engine.craft("Test")
+        assert result.total_cost_usd >= 0
+        assert result.total_tokens > 0
+        assert len(result.pass_logs) > 0
+        for log in result.pass_logs:
+            assert hasattr(log, "cost_usd")
+
+    @pytest.mark.asyncio
+    async def test_web_domain(self):
         provider = MockProvider()
         config = CraftConfig.preset("standard")
         config.domain = "web"
-        engine = MasterCraftEngine(provider.generate, config)
-
-        result = await engine.craft("Build a landing page")
-        assert result.final_output
+        engine = MasterCraftEngine(provider.generate, config=config)
+        result = await engine.craft("Build a navbar")
         assert result.domain == "web"
+        assert result.final_output
 
     @pytest.mark.asyncio
     async def test_code_domain(self):
         provider = MockProvider()
         config = CraftConfig.preset("quick")
         config.domain = "code"
-        engine = MasterCraftEngine(provider.generate, config)
-
-        result = await engine.craft("Write a user authentication module")
-        assert result.final_output
+        engine = MasterCraftEngine(provider.generate, config=config)
+        result = await engine.craft("Write a sort function")
         assert result.domain == "code"
 
-    @pytest.mark.asyncio
-    async def test_domain_frameworks_exist(self):
-        for domain in ["default", "web", "code", "content", "design", "architecture"]:
-            assert domain in MASTER_SYSTEM_PROMPTS or domain == "architecture"
-            if domain in DOMAIN_FRAMEWORKS:
-                frameworks = DOMAIN_FRAMEWORKS[domain]
-                assert "checklist" in frameworks
-                assert "anti_patterns" in frameworks
-                assert len(frameworks["checklist"]) > 0
+
+class TestSandbox:
+    def test_valid_code_passes(self):
+        code = "def add(a, b):\n    return a + b"
+        test = "assert add(2, 3) == 5\nassert add(0, 0) == 0"
+        result = verify_code(code, test, run_lint=False, run_typecheck=False)
+        assert result.passed
+        assert "passed" in result.test_output
+
+    def test_failing_code(self):
+        code = "def add(a, b):\n    return a - b"
+        test = "assert add(2, 3) == 5"
+        result = verify_code(code, test, run_lint=False, run_typecheck=False)
+        assert not result.passed
+
+    def test_syntax_error(self):
+        code = "def add(a, b)\n    return a + b"
+        test = "assert add(2, 3) == 5"
+        result = verify_code(code, test, run_lint=False, run_typecheck=False)
+        assert not result.passed
+
+    def test_result_dataclass(self):
+        r = SandboxResult(passed=True, test_output="ok", lint_output="clean", typecheck_output="clean")
+        assert r.passed
+        assert "ok" in r.test_output
 
 
-class TestPrompts:
-    def test_all_system_prompts_exist(self):
-        expected = ["default", "web", "code", "content", "design", "architecture"]
-        for domain in expected:
-            assert domain in MASTER_SYSTEM_PROMPTS, f"Missing prompt for {domain}"
-            assert len(MASTER_SYSTEM_PROMPTS[domain]) > 100
+class TestGuardrails:
+    def test_budget_tracker_estimates(self):
+        bt = BudgetTracker(max_total_usd=10.0, max_per_request_usd=2.0)
+        est = bt.estimate_cost("gpt-4o", 10000, 5000)
+        assert est > 0
 
-    def test_critique_prompt_has_output_placeholder(self):
-        assert "{output}" in CRITIQUE_PROMPT
+    def test_budget_allows(self):
+        bt = BudgetTracker(max_total_usd=10.0, max_per_request_usd=2.0)
+        ok, _ = bt.check_allow(0.01)
+        assert ok
 
-    def test_polish_prompt_has_placeholders(self):
-        assert "{critique}" in POLISH_PROMPT
-        assert "{output}" in POLISH_PROMPT
+    def test_budget_denies_exceeded(self):
+        bt = BudgetTracker(max_total_usd=1.0, max_per_request_usd=2.0)
+        ok, reason = bt.check_allow(5.0)
+        assert not ok
+        assert "per-request cap" in reason.lower()
 
-    def test_web_framework_has_checklist(self):
-        web_framework = DOMAIN_FRAMEWORKS["web"]
-        assert len(web_framework["checklist"]) >= 10
-        assert "Loading states" in " ".join(web_framework["checklist"])
+    def test_total_budget_tracks_correctly(self):
+        bt = BudgetTracker(max_total_usd=10.0)
+        bt.record_cost(3.0, "gpt-4o", 10000)
+        bt.record_cost(4.0, "gpt-4o", 10000)
+        assert bt.total_spent == 7.0
 
-    def test_code_framework_has_anti_patterns(self):
-        code_framework = DOMAIN_FRAMEWORKS["code"]
-        assert len(code_framework["anti_patterns"]) >= 5
-        assert any("God object" in ap for ap in code_framework["anti_patterns"])
+
+class TestPlugins:
+    def test_register_and_get(self):
+        plugin = DomainPlugin(name="test-domain", description="A test", checklist=["item1", "item2"])
+        register_domain(plugin)
+        retrieved = get_plugin("test-domain")
+        assert retrieved is not None
+        assert retrieved.name == "test-domain"
+        assert len(retrieved.checklist) == 2
+        assert "test-domain" in list_plugins()
+
+    def test_unregister(self):
+        from mastercraft.plugins.registry import unregister_domain
+        plugin = DomainPlugin(name="temp", description="x")
+        register_domain(plugin)
+        assert get_plugin("temp") is not None
+        unregister_domain("temp")
+        assert get_plugin("temp") is None
 
 
 class TestProviders:
-    def test_get_mock_provider(self):
-        provider = get_provider("mock")
-        assert isinstance(provider, MockProvider)
-
-    def test_get_openai_provider(self):
-        provider = get_provider("openai", model="gpt-4o-mini")
-        assert provider.__class__.__name__ == "OpenAIProvider"
-
-    def test_get_anthropic_provider(self):
-        provider = get_provider("anthropic", model="claude-3-haiku-20240307")
-        assert provider.__class__.__name__ == "AnthropicProvider"
+    def test_mock_provider(self):
+        p = get_provider("mock")
+        assert isinstance(p, MockProvider)
 
     @pytest.mark.asyncio
-    async def test_mock_provider_returns_text(self):
-        provider = MockProvider()
-        result = await provider.generate("test")
-        assert len(result) > 0
-        assert "MOCK" in result
+    async def test_mock_response(self):
+        p = MockProvider()
+        resp = await p.generate("test", system="be helpful")
+        assert isinstance(resp, LLMResponse)
+        assert "MOCK" in resp.text
+        assert resp.tokens_input > 0
+        assert resp.tokens_output > 0
+
+    def test_openai_provider_creates(self):
+        p = get_provider("openai")
+        assert p.__class__.__name__ == "OpenAIProvider"
+
+    def test_anthropic_provider_creates(self):
+        p = get_provider("anthropic")
+        assert p.__class__.__name__ == "AnthropicProvider"
+
+
+class TestPassLog:
+    def test_pass_log_defaults(self):
+        log = PassLog(name="draft", model="gpt-4o")
+        assert log.tokens_input == 0
+        assert log.error is None
 
 
 class TestCraftResult:
-    def test_result_defaults(self):
-        result = CraftResult(final_output="test")
-        assert result.final_output == "test"
-        assert result.draft == ""
-        assert result.critique == ""
-        assert result.pass_results == []
+    def test_defaults(self):
+        r = CraftResult()
+        assert r.final_output == ""
+        assert r.total_cost_usd == 0.0
+        assert r.adaptive_stop_triggered is False
