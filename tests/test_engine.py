@@ -1,6 +1,7 @@
 import pytest
+
 from mastercraft.engine import CraftConfig, CraftResult, MasterCraftEngine
-from mastercraft.prompts.system import MASTER_SYSTEM_PROMPTS, DOMAIN_FRAMEWORKS, CRITIQUE_PROMPT, POLISH_PROMPT
+from mastercraft.prompts.system import CRITIQUE_PROMPT, DOMAIN_FRAMEWORKS, MASTER_SYSTEM_PROMPTS, POLISH_PROMPT
 from mastercraft.providers import MockProvider, get_provider
 
 
