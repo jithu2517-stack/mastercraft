@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
 
 from mastercraft.prompts.system import (
     CRITIQUE_PROMPT,
@@ -23,7 +22,7 @@ class CraftConfig:
     track_timing: bool = True
 
     @classmethod
-    def preset(cls, name: str) -> "CraftConfig":
+    def preset(cls, name: str) -> CraftConfig:
         presets = {
             "quick": cls(passes=["draft"]),
             "standard": cls(passes=["draft", "critique", "polish"]),

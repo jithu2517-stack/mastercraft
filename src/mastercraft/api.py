@@ -3,12 +3,9 @@
 Drop-in: point OPENAI_BASE_URL here and every request gets the 3-pass treatment.
 """
 
-import json
-import os
 
-import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 
 from mastercraft.engine import CraftConfig, MasterCraftEngine
 from mastercraft.providers import get_provider
@@ -48,7 +45,6 @@ async def chat_completions(request: Request):
             break
 
     engine = _build_engine()
-    import asyncio
     result = await engine.craft(user_content)
 
     return JSONResponse(content={
@@ -77,7 +73,6 @@ async def craft_endpoint(request: Request):
     config.domain = domain
     engine = MasterCraftEngine(prov.generate, config)
 
-    import asyncio
     result = await engine.craft(prompt)
 
     return JSONResponse(content={

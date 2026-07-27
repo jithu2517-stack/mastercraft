@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-import time
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -42,8 +40,8 @@ class OpenAIProvider(LLMProvider):
         if self._client is None:
             try:
                 from openai import AsyncOpenAI
-            except ImportError:
-                raise ImportError("pip install openai")
+            except ImportError as exc:
+                raise ImportError("pip install openai") from exc
             self._client = AsyncOpenAI(api_key=self.api_key)
         return self._client
 
@@ -73,8 +71,8 @@ class AnthropicProvider(LLMProvider):
         if self._client is None:
             try:
                 from anthropic import AsyncAnthropic
-            except ImportError:
-                raise ImportError("pip install anthropic")
+            except ImportError as exc:
+                raise ImportError("pip install anthropic") from exc
             self._client = AsyncAnthropic(api_key=self.api_key)
         return self._client
 
