@@ -9,12 +9,14 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field, field_validator
 
+from mastercraft.plugins.registry import merge_plugin_into_context
 from mastercraft.prompts.system import (
     CRITIQUE_PROMPT,
     DOMAIN_FRAMEWORKS,
     MASTER_SYSTEM_PROMPTS,
     POLISH_PROMPT,
 )
+from mastercraft.sandbox.executor import SandboxResult, verify_code
 
 
 class CraftConfig(BaseModel):
@@ -76,6 +78,7 @@ class CraftResult:
     domain: str = ""
     adaptive_stop_triggered: bool = False
     critique_found_issues: bool = True
+    sandbox_result: SandboxResult | None = None
 
 
 class MasterCraftEngine:
@@ -138,6 +141,12 @@ class MasterCraftEngine:
         result.total_time_ms = (time.monotonic() - start_time) * 1000
         result.total_tokens = sum(log.tokens_input + log.tokens_output for log in result.pass_logs)
         result.total_cost_usd = sum(log.cost_usd for log in result.pass_logs)
+
+        if config.domain == "code" and result.final_output:
+            result.sandbox_result = verify_code(
+                result.final_output, test_code=None, run_lint=True, run_typecheck=True
+            )
+
         return result
 
     async def _run_pass(
@@ -232,31 +241,36 @@ class MasterCraftEngine:
     def _build_context(self, user_prompt: str, domain: str) -> dict:
         system_prompt = MASTER_SYSTEM_PROMPTS.get(domain, MASTER_SYSTEM_PROMPTS["default"])
         framework = DOMAIN_FRAMEWORKS.get(domain, {})
+        context = {"system_prompt": system_prompt, "domain": domain, "has_framework": bool(framework)}
 
         if framework:
             checklist_text = "\n".join(f"- {item}" for item in framework.get("checklist", []))
             antipattern_text = "\n".join(f"- {item}" for item in framework.get("anti_patterns", []))
-            system_prompt += f"""
+            context["system_prompt"] += f"""
 
 QUALITY CHECKLIST (must satisfy ALL):
 {checklist_text}
 
 ANTI-PATTERNS TO AVOID:
 {antipattern_text}"""
+            context["checklist_text"] = checklist_text
+            context["antipattern_text"] = antipattern_text
 
-        return {"system_prompt": system_prompt, "domain": domain, "has_framework": bool(framework)}
+        context = merge_plugin_into_context(domain, context)
+        return context
 
     def _build_draft_prompt(self, user_prompt: str, context: dict) -> str:
         domain = context.get("domain", "default")
-        framework = DOMAIN_FRAMEWORKS.get(domain, {})
         prompt = user_prompt
 
-        if framework:
+        checklist_text = context.get("checklist_text", "")
+        if checklist_text:
+            prompt += f"\n\nBefore outputting, verify against:\n{checklist_text}"
+        else:
+            framework = DOMAIN_FRAMEWORKS.get(domain, {})
             checklist_items = framework.get("checklist", [])
-            prompt += f"""
-
-Before outputting, verify against:
-{chr(10).join(f'{i+1}. {item}' for i, item in enumerate(checklist_items))}"""
+            if checklist_items:
+                prompt += f"\n\nBefore outputting, verify against:\n{chr(10).join(f'{i+1}. {item}' for i, item in enumerate(checklist_items))}"
 
         return prompt
 

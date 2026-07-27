@@ -37,7 +37,7 @@ mc craft "Build a landing page" --domain web --provider openai --model gpt-4o
 mc serve --port 8080 --provider openai --model gpt-4o
 
 # Run evals
-mc eval --domain code,web,content --preset standard,quick,baseline
+mc eval --domains code,web,content --presets standard,quick,baseline
 ```
 
 ### Python API
@@ -96,7 +96,7 @@ print(response.mastercraft_meta)  # cost, tokens, passes used
 | `content` | 10 | Hooks, varied paragraphs, concrete examples, no AI filler |
 | `design` | 8 | Typography scale, color system, premium feel, micro-interactions |
 | `architecture` | 12 | Tradeoffs, failure modes, scaling plan, cost considerations |
-| `default` | 7 | General expert quality across any domain |
+| `default` | — | General expert quality across any domain (no domain-specific checklist) |
 
 ## Architecture
 
@@ -139,7 +139,7 @@ mastercraft/
 ## Comparing presets (mock provider)
 
 ```text
-$ mc eval --domain code,web,content --preset baseline,quick,standard,deep
+$ mc eval --domains code,web,content --presets baseline,quick,standard,deep
 
 Preset / Domain    Quality    Cost      Latency
 ───────────────────────────────────────────────────
@@ -219,10 +219,10 @@ MasterCraft output: opens with a specific anecdote, uses varied paragraph length
 
 ```bash
 # Against mock provider (synthetic, fast)
-mc eval --domain code --preset baseline,standard,deep
+mc eval --domains code --presets baseline,standard,deep
 
 # Against real provider
-mc eval --domain code,web --preset standard,deep --provider openai --model gpt-4o-mini
+mc eval --domains code,web --presets standard,deep --provider openai --model gpt-4o-mini
 ```
 
 Eval tasks: 5 HumanEval-lite coding problems (with executable test suites), 3 web development tasks (responsive navbar, dashboard, landing page), 2 content writing prompts. Each task is scored on test pass rate (code), checklist compliance (web), and quality rubric (content).

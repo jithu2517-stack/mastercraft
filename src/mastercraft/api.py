@@ -34,6 +34,8 @@ def _build_engine():
         config.draft_model = _engine_config["model"]
     if _engine_config.get("critique_model"):
         config.critique_model = _engine_config["critique_model"]
+    if _engine_config.get("max_cost"):
+        config.max_cost_usd = _engine_config["max_cost"]
 
     draft_p = get_provider(_engine_config.get("provider", "mock"), config.draft_model)
     crit_p = get_provider(
@@ -146,6 +148,7 @@ def run_server(
     _engine_config["critique_model"] = critique_model
     _engine_config["domain"] = domain
     _engine_config["preset"] = preset
+    _engine_config["max_cost"] = max_cost
 
     _tracker.max_total_usd = max_cost
 

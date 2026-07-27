@@ -45,13 +45,13 @@ def craft(
     no_adaptive: bool, input_file: str | None, from_stdin: bool, verbose: bool,
 ):
     """Craft a master-level response."""
-    if input_file:
+    if prompt:
+        user_prompt = prompt
+    elif input_file:
         with open(input_file) as f:
             user_prompt = f.read()
     elif from_stdin or not sys.stdin.isatty():
         user_prompt = sys.stdin.read()
-    elif prompt:
-        user_prompt = prompt
     else:
         console.print("[red]No prompt provided.[/red]")
         sys.exit(1)
