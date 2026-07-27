@@ -28,11 +28,11 @@ class CodeSandbox:
     def __init__(self, timeout: int = 30):
         self.timeout = timeout
 
-    def verify(self, code: str, test_code: str | None = None) -> SandboxResult:
+    def verify(self, code: str, test_code: str | None = None, run_lint: bool = True, run_typecheck: bool = True) -> SandboxResult:
         errors: list[str] = []
 
-        lint_result = self._run_linter(code)
-        typecheck_result = self._run_typechecker(code)
+        lint_result = self._run_linter(code) if run_lint else "Lint: skipped"
+        typecheck_result = self._run_typechecker(code) if run_typecheck else "Typecheck: skipped"
 
         test_output = ""
         exit_code = -1
@@ -136,7 +136,7 @@ def verify_code(
 ) -> SandboxResult:
     """Convenience function: run code through sandbox."""
     sandbox = CodeSandbox(timeout=30)
-    return sandbox.verify(code, test_code)
+    return sandbox.verify(code, test_code, run_lint=run_lint, run_typecheck=run_typecheck)
 
 
 def extract_function_from_output(output: str, function_name: str) -> str | None:
