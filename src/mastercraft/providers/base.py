@@ -54,9 +54,15 @@ class MockProvider(LLMProvider):
 
 
 class OpenAIProvider(LLMProvider):
-    def __init__(self, model: str = "gpt-4o", api_key: str | None = None):
+    def __init__(
+        self,
+        model: str = "gpt-4o",
+        api_key: str | None = None,
+        base_url: str | None = None,
+    ):
         self.model = model
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
+        self.base_url = base_url or os.environ.get("OPENAI_BASE_URL")
         self._client = None
 
     def _get_client(self):
@@ -65,7 +71,7 @@ class OpenAIProvider(LLMProvider):
                 from openai import AsyncOpenAI
             except ImportError as exc:
                 raise ImportError("pip install openai") from exc
-            self._client = AsyncOpenAI(api_key=self.api_key)
+            self._client = AsyncOpenAI(api_key=self.api_key, base_url=self.base_url)
         return self._client
 
     async def generate(

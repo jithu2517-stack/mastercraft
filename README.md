@@ -1,6 +1,6 @@
 # MasterCraft
 
-Multi-pass LLM augmentation: draft → critique → polish with structured evaluation, cost guardrails, and sandboxed code verification.
+Multi-pass LLM augmentation: draft → critique → polish with structured evaluation, cost guardrails, and optional local code checks.
 
 [![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -128,7 +128,7 @@ mastercraft/
 
 **Cost guardrails.** Set `--max-cost` (total budget) and `--max-per-request`. Proxy mode warns loudly when costs approach limits.
 
-**Sandbox verification.** For `code` domain: runs tests in subprocess, executes `ruff` lint and `mypy` typecheck. Not just model self-assessment.
+**Local code checks.** For `code` domain, the optional verifier runs tests, `ruff`, and `mypy` in a local subprocess. It is a convenience check, not a security sandbox.
 
 **Proxy auth.** Bearer token via `--auth-token`. Endpoint stays closed unless intentionally opened.
 
@@ -136,64 +136,13 @@ mastercraft/
 
 **Structured logging.** Every pass logs: model, tokens_in, tokens_out, latency_ms, cost_usd, errors, retries.
 
-## Comparing presets (mock provider)
+## Evaluation status
 
-```text
-$ mc eval --domains code,web,content --presets baseline,quick,standard,deep
-
-Preset / Domain    Quality    Cost      Latency
-───────────────────────────────────────────────────
-baseline / code    52/100     $0.001    ~100ms
-quick    / code    52/100     $0.001    ~100ms
-standard / code    75/100     $0.005    ~250ms
-deep     / code    82/100     $0.010    ~500ms
-```
-
-> Evaluated against HumanEval-lite (5 problems), web benchmarks (3 tasks), and content quality checks (2 prompts). Scores measure test pass rate + quality rubric compliance.
-
-## Example gallery
-
-### Code: rate limiter (standard, gpt-4o)
-
-```python
-# Before (single-pass):
-def rate_limiter():
-    # Simple token bucket
-    pass
-
-# After (MasterCraft):
-@dataclass
-class RateLimiter:
-    max_tokens: int
-    refill_rate: float
-    _tokens: float = field(default=0)
-    _last_refill: float = field(default_factory=time.monotonic)
-    _lock: threading.Lock = field(default_factory=threading.Lock)
-
-    def acquire(self) -> bool:
-        with self._lock:
-            now = time.monotonic()
-            elapsed = now - self._last_refill
-            self._tokens = min(self.max_tokens,
-                               self._tokens + elapsed * self.refill_rate)
-            self._last_refill = now
-            if self._tokens >= 1:
-                self._tokens -= 1
-                return True
-            return False
-```
-
-### Web: landing page (standard, Claude 3.5)
-
-Single-pass output: basic header, hero, footer. No responsive breakpoints.
-
-MasterCraft output: mobile-first responsive grid, loading skeletons, empty state for dynamic sections, `aria-label` attributes, prefers-reduced-motion checks, touch-friendly tap targets.
-
-### Content: blog post (standard, gpt-4o-mini)
-
-Single-pass output: starts with "In today's fast-paced digital landscape...", uses "delve" and "unlock."
-
-MasterCraft output: opens with a specific anecdote, uses varied paragraph lengths, cites data sources, no AI clichés.
+The included evaluation tasks are a harness, not published evidence that one preset
+or model outperforms another. The mock provider produces synthetic output and is
+useful only for exercising the pipeline. Run the harness with a named provider,
+model, task set, and saved JSON output before making performance claims. See
+[BENCHMARKING.md](BENCHMARKING.md) for a reproducible protocol and reporting rules.
 
 ## Limitations (honest)
 
@@ -225,7 +174,9 @@ mc eval --domains code --presets baseline,standard,deep
 mc eval --domains code,web --presets standard,deep --provider openai --model gpt-4o-mini
 ```
 
-Eval tasks: 5 HumanEval-lite coding problems (with executable test suites), 3 web development tasks (responsive navbar, dashboard, landing page), 2 content writing prompts. Each task is scored on test pass rate (code), checklist compliance (web), and quality rubric (content).
+The current tasks include five HumanEval-inspired coding exercises, three web
+requirements checks, and two content checks. They are small developer fixtures,
+not a statistically representative benchmark.
 
 ## Development
 

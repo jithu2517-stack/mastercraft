@@ -1,12 +1,14 @@
-"""Sandboxed code execution + lint/typecheck verification.
+"""Local subprocess code checks.
 
-Unlike a checklist the model self-grades, this actually runs the code.
+This module is not a security boundary. It must not execute untrusted code on a
+developer machine or production host without OS/container isolation.
 """
 
 from __future__ import annotations
 
 import ast
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,7 +25,7 @@ class SandboxResult:
 
 
 class CodeSandbox:
-    """Runs Python code in a subprocess sandbox with test execution."""
+    """Runs Python code in a local subprocess for trusted development inputs."""
 
     def __init__(self, timeout: int = 30):
         self.timeout = timeout
@@ -65,7 +67,7 @@ class CodeSandbox:
         combined = code + "\n\n" + test_code
         try:
             result = subprocess.run(
-                ["python3", "-c", combined],
+                [sys.executable, "-c", combined],
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
@@ -88,7 +90,7 @@ class CodeSandbox:
                 tmp_path = tf.name
 
             result = subprocess.run(
-                ["python3", "-m", "ruff", "check", tmp_path, "--select=E,F"],
+                [sys.executable, "-m", "ruff", "check", tmp_path, "--select=E,F"],
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
@@ -112,7 +114,7 @@ class CodeSandbox:
                 tmp_path = tf.name
 
             result = subprocess.run(
-                ["python3", "-m", "mypy", tmp_path, "--ignore-missing-imports"],
+                [sys.executable, "-m", "mypy", tmp_path, "--ignore-missing-imports"],
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
